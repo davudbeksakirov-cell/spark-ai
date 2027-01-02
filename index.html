@@ -1,10 +1,263 @@
 <!doctype html>
 <html lang="ru">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Spark AI</title>
-<body style="background:#111;color:#fff;font-family:sans-serif;padding:24px">
-  <h1>Spark AI работает</h1>
-  <p>Синего экрана нет.</p>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Spark AI</title>
+  <style>
+    :root{--bg:#0b0f17;--panel:#121826;--panel2:#182134;--text:#eef2ff;--muted:#94a3b8;--accent:#3b82f6;--border:#243049}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;display:flex;flex-direction:column;height:100dvh}
+    header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;background:var(--panel);border-bottom:1px solid var(--border)}
+    .brand{font-weight:700;font-size:16px;display:flex;align-items:center;gap:8px}
+    .dot{width:9px;height:9px;border-radius:50%;background:#22c55e}
+    .actions{display:flex;gap:6px;flex-wrap:wrap}
+    button,select,input,textarea{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--border);border-radius:10px}
+    button{padding:8px 11px;cursor:pointer}
+    button.primary{background:var(--accent);border-color:var(--accent);font-weight:600}
+    .modes{display:flex;gap:6px;padding:8px 14px;overflow-x:auto;background:var(--bg);border-bottom:1px solid var(--border)}
+    .chip{padding:6px 10px;font-size:13px;white-space:nowrap;border-radius:999px}
+    .chip.active{background:var(--accent);border-color:var(--accent)}
+    main{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:12px}
+    .msg{max-width:92%;padding:11px 13px;border-radius:14px;line-height:1.45;white-space:pre-wrap;word-wrap:break-word}
+    .user{align-self:flex-end;background:var(--accent)}
+    .ai{align-self:flex-start;background:var(--panel);border:1px solid var(--border)}
+    .meta{font-size:11px;color:var(--muted);margin-bottom:4px}
+    footer{display:flex;gap:8px;padding:10px 12px;background:var(--panel);border-top:1px solid var(--border)}
+    textarea{flex:1;resize:none;padding:10px 12px;max-height:130px;min-height:44px}
+    dialog{width:min(94vw,460px);background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:14px;padding:16px}
+    dialog::backdrop{background:rgba(0,0,0,.65)}
+    .field{display:flex;flex-direction:column;gap:6px;margin:10px 0}
+    .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+    small{color:var(--muted)}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="dot"></span>Spark AI</div>
+    <div class="actions">
+      <button id="btnSettings">Мозг / API</button>
+      <button id="btnClear">Очистить</button>
+    </div>
+  </header>
+
+  <div class="modes" id="modes">
+    <button class="chip active" data-mode="auto">Умный</button>
+    <button class="chip" data-mode="code">Код</button>
+    <button class="chip" data-mode="simple">Просто</button>
+    <button class="chip" data-mode="ideas">Идеи</button>
+  </div>
+
+  <main id="chat"></main>
+
+  <footer>
+    <textarea id="input" placeholder="Напиши запрос..."></textarea>
+    <button class="primary" id="send">↑</button>
+  </footer>
+
+  <dialog id="dlg">
+    <form method="dialog">
+      <h3>Настройки мозга Spark AI</h3>
+      <div class="field">
+        <label>Режим движка</label>
+        <select id="engine">
+          <option value="local">Локальный мозг (без ключа, офлайн)</option>
+          <option value="openai">OpenAI-совместимый API (в браузере)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Base URL (для API)</label>
+        <input id="baseUrl" placeholder="https://api.openai.com/v1/chat/completions">
+      </div>
+      <div class="field">
+        <label>Модель</label>
+        <input id="model" placeholder="gpt-4o-mini">
+      </div>
+      <div class="field">
+        <label>API Key (хранится только в localStorage)</label>
+        <input id="apiKey" type="password" placeholder="sk-...">
+      </div>
+      <div class="field">
+        <label>Системный промпт (характер)</label>
+        <textarea id="sysPrompt" rows="3"></textarea>
+      </div>
+      <small>Без ключа Spark AI всё равно отвечает сам: считает, разбирает код, генерит идеи и помнит чат.</small>
+      <div class="row">
+        <button value="cancel">Отмена</button>
+        <button class="primary" id="saveCfg" value="default">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script>
+    const KEY_MSG = 'spark_ai_messages_v1';
+    const KEY_CFG = 'spark_ai_cfg_v1';
+    const defaultCfg = {
+      engine: 'local',
+      baseUrl: 'https://api.openai.com/v1/chat/completions',
+      model: 'gpt-4o-mini',
+      apiKey: '',
+      sysPrompt: 'Ты Spark AI — быстрый, честный и полезный помощник. Отвечай по делу.'
+    };
+
+    let cfg = { ...defaultCfg, ...JSON.parse(localStorage.getItem(KEY_CFG) || '{}') };
+    let messages = JSON.parse(localStorage.getItem(KEY_MSG) || '[]');
+    let mode = 'auto';
+
+    const chatEl = document.getElementById('chat');
+    const inputEl = document.getElementById('input');
+
+    if (!messages.length) {
+      messages.push({
+        role: 'ai',
+        text: 'Привет! Я Spark AI. Память включена, синего экрана больше нет.\nМогу посчитать выражения, накидать код, разложить идею или подключиться к API в «Мозг / API».'
+      });
+      saveMsgs();
+    }
+
+    function saveMsgs() { localStorage.setItem(KEY_MSG, JSON.stringify(messages.slice(-80))); }
+
+    function render() {
+      chatEl.innerHTML = '';
+      for (const m of messages) {
+        const div = document.createElement('div');
+        div.className = 'msg ' + (m.role === 'user' ? 'user' : 'ai');
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.textContent = m.role === 'user' ? 'Ты' : 'Spark AI';
+        const body = document.createElement('div');
+        body.textContent = m.text;
+        div.append(meta, body);
+        chatEl.appendChild(div);
+      }
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    function localBrain(prompt, currentMode) {
+      const clean = prompt.trim();
+      const lower = clean.toLowerCase();
+
+      // Калькулятор
+      if (/^[0-9+\-*/().%\s^]+$/.test(clean) && /[0-9]/.test(clean)) {
+        try {
+          const expr = clean.replace(/\^/g, '**');
+          const res = Function('"use strict";return (' + expr + ')')();
+          if (Number.isFinite(res)) return `Результат: ${res}`;
+        } catch {}
+      }
+
+      if (lower.includes('привет') || lower.includes('ку') || lower.includes('здаров')) {
+        return 'Привет! Готов к работе. Скинь задачу, вопрос или кусок кода.';
+      }
+      if (currentMode === 'code' || lower.includes('код') || lower.includes('python') || lower.includes('html')) {
+        return `Набросок под режим «Код»:\n\n// Задача: ${clean}\nfunction solve(input) {\n  return input;\n}\n\nЕсли нужен точный язык или разбор ошибки — допиши детали, и я соберу готовый вариант.`;
+      }
+      if (currentMode === 'ideas' || lower.includes('идеи') || lower.includes('придумай')) {
+        return `3 идеи по теме «${clean}»:\n1. Сделать минимальный MVP за 1 вечер и проверить на практике.\n2. Добавить быстрые пресеты и сохранение истории.\n3. Собрать обратную связь от первых пользователей и убрать лишнее.`;
+      }
+      if (currentMode === 'simple') {
+        return `Коротко и просто: по запросу «${clean}» лучше начать с самого маленького рабочего шага, убедиться, что он не падает, и только потом наращивать функции.`;
+      }
+
+      // Память прошлых сообщений
+      const prevUser = [...messages].reverse().find(m => m.role === 'user' && m.text !== clean);
+      const memNote = prevUser ? ` (учитываю прошлый запрос: «${prevUser.text.slice(0, 50)}»)` : '';
+      return `Принято${memNote}. В локальном режиме я даю базовый разбор: уточни цель и ограничения для «${clean}», либо подключи API-ключ в «Мозг / API» для полноценных ответов модели.`;
+    }
+
+    async function askAI(prompt) {
+      const modeHint = {
+        auto: '',
+        code: ' Отвечай с акцентом на код.',
+        simple: ' Объясняй максимально просто.',
+        ideas: ' Дай список конкретных идей.'
+      }[mode] || '';
+
+      if (cfg.engine === 'openai' && cfg.apiKey && cfg.baseUrl) {
+        const res = await fetch(cfg.baseUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + cfg.apiKey
+          },
+          body: JSON.stringify({
+            model: cfg.model || 'gpt-4o-mini',
+            messages: [
+              { role: 'system', content: cfg.sysPrompt + modeHint },
+              ...messages.slice(-12).map(m => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.text })),
+              { role: 'user', content: prompt }
+            ]
+          })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        return data.choices?.[0]?.message?.content || 'Пустой ответ от API.';
+      }
+      return localBrain(prompt, mode);
+    }
+
+    async function send() {
+      const text = inputEl.value.trim();
+      if (!text) return;
+      inputEl.value = '';
+      messages.push({ role: 'user', text });
+      saveMsgs();
+      render();
+
+      messages.push({ role: 'ai', text: 'Думаю...' });
+      render();
+      const idx = messages.length - 1;
+
+      try {
+        messages[idx].text = await askAI(text);
+      } catch (e) {
+        messages[idx].text = 'Ошибка API (' + e.message + '). Переключись на локальный мозг или проверь ключ.';
+      }
+      saveMsgs();
+      render();
+    }
+
+    document.getElementById('send').onclick = send;
+    inputEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    });
+
+    document.getElementById('modes').addEventListener('click', e => {
+      const btn = e.target.closest('.chip');
+      if (!btn) return;
+      mode = btn.dataset.mode;
+      document.querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c === btn));
+    });
+
+    document.getElementById('btnClear').onclick = () => {
+      messages = [{ role: 'ai', text: 'Чат очищен. С чего начнём?' }];
+      saveMsgs();
+      render();
+    };
+
+    const dlg = document.getElementById('dlg');
+    document.getElementById('btnSettings').onclick = () => {
+      document.getElementById('engine').value = cfg.engine;
+      document.getElementById('baseUrl').value = cfg.baseUrl;
+      document.getElementById('model').value = cfg.model;
+      document.getElementById('apiKey').value = cfg.apiKey;
+      document.getElementById('sysPrompt').value = cfg.sysPrompt;
+      dlg.showModal();
+    };
+
+    document.getElementById('saveCfg').onclick = () => {
+      cfg = {
+        engine: document.getElementById('engine').value,
+        baseUrl: document.getElementById('baseUrl').value.trim() || defaultCfg.baseUrl,
+        model: document.getElementById('model').value.trim() || defaultCfg.model,
+        apiKey: document.getElementById('apiKey').value.trim(),
+        sysPrompt: document.getElementById('sysPrompt').value.trim() || defaultCfg.sysPrompt
+      };
+      localStorage.setItem(KEY_CFG, JSON.stringify(cfg));
+    };
+
+    render();
+  </script>
 </body>
-  
+</html>
+
